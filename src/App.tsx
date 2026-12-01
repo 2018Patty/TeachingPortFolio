@@ -70,6 +70,8 @@ import { PDPAConsentBanner } from './components/PDPAConsentBanner';
 import { PDPAPrivacyModal } from './components/PDPAPrivacyModal';
 
 import { supabase } from '@/lib/supabase';
+import { openCourseInNewTab, readCourseLink, clearCourseLink, type CourseLink } from './utils/courseLink';
+import { hasAdminSession, startAdminSession, endAdminSession } from './utils/adminSession';
 
 const DEFAULT_PROFILE: SiteProfile = {
   profile_name: 'ผศ.ดร.ภัทราพร วรินทรเวช',
@@ -86,7 +88,7 @@ const DEFAULT_PROFILE: SiteProfile = {
 
 export default function App() {
   // 1. Core Reactive States
-  const [role, setRole] = useState<Role>('guest');
+  const [role, setRole] = useState<Role>(() => (hasAdminSession() ? 'admin' : 'guest'));
   const [currentPage, setCurrentPage] = useState<'courses' | 'profile' | 'dashboard' | 'student-profile' | 'admin-panel'>('courses');
   const [siteProfile, setSiteProfile] = useState<SiteProfile>(DEFAULT_PROFILE);
   const [courses, setCourses] = useState<Course[]>([]);
@@ -144,7 +146,7 @@ export default function App() {
   // Student auth state
   const [studentProfile, setStudentProfile] = useState<StudentProfile | null>(null);
   const [showStudentAuthModal, setShowStudentAuthModal] = useState(false);
-  const roleRef = useRef<Role>('guest');
+  const roleRef = useRef<Role>(hasAdminSession() ? 'admin' : 'guest');
 
   // Course access gate: track which course the guest tried to open before login
   const [pendingCourseId, setPendingCourseId] = useState<string | null>(null);
@@ -262,7 +264,20 @@ export default function App() {
   const [assignmentLinks, setAssignmentLinks] = useState<AttachmentLink[]>([]);
 
   // 5. Initialize lists and sync with URL Parameters
-  const loadAllData = async () => {
+  // Last loaded JSON per table, so a refresh that brings nothing new doesn't re-render.
+  const loadedJsonRef = useRef<Record<string, string>>({});
+  const changed = (key: string, data: unknown) => {
+    const json = JSON.stringify(data);
+    if (loadedJsonRef.current[key] === json) return false;
+    loadedJsonRef.current[key] = json;
+    return true;
+  };
+
+  // `live`: a background refresh. It skips the site settings, and for non-admins the
+  // student list and visit log, to keep the repeated downloads small.
+  const loadAllData = async ({ live = false }: { live?: boolean } = {}) => {
+    const skipped = Promise.resolve({ data: null, error: null });
+    const adminData = !live || roleRef.current === 'admin';
     const [coursesRes, materialsRes, assignmentsRes, questionsRes, repliesRes, activitiesRes, profileRes, visitsRes, submissionsRes, studentsRes] = await Promise.all([
       supabase.from('courses').select('*').order('year', { ascending: false }),
       supabase.from('materials').select('*'),
@@ -270,56 +285,111 @@ export default function App() {
       supabase.from('questions').select('*').order('created_at', { ascending: true }),
       supabase.from('replies').select('*').order('created_at', { ascending: true }),
       supabase.from('active_learning').select('*').order('created_at', { ascending: true }),
-      supabase.from('site_settings').select('*').eq('id', 1).maybeSingle(),
-      supabase.from('student_course_visits').select('*').order('visited_at', { ascending: false }),
+      live ? skipped : supabase.from('site_settings').select('*').eq('id', 1).maybeSingle(),
+      adminData ? supabase.from('student_course_visits').select('*').order('visited_at', { ascending: false }) : skipped,
       supabase.from('assignment_submissions').select('*').order('submitted_at', { ascending: false }),
-      supabase.from('students').select('*'),
+      adminData ? supabase.from('students').select('*') : skipped,
     ]);
     if (coursesRes.error) {
       console.error('[DB] courses error:', coursesRes.error.message, coursesRes.error);
       setDbError(`DB Error: ${coursesRes.error.message}`);
     } else if (coursesRes.data) {
-      console.log('[DB] courses loaded:', coursesRes.data.length);
       setDbError('');
-      setCourses(coursesRes.data as Course[]);
+      if (changed('courses', coursesRes.data)) setCourses(coursesRes.data as Course[]);
     } else {
       setDbError('DB returned null (check RLS policies)');
     }
-    if (!materialsRes.error && materialsRes.data) {
+    if (!materialsRes.error && materialsRes.data && changed('materials', materialsRes.data)) {
       setMaterials(materialsRes.data as Material[]);
     }
-    if (!assignmentsRes.error && assignmentsRes.data) {
+    if (!assignmentsRes.error && assignmentsRes.data && changed('assignments', assignmentsRes.data)) {
       // Rows whose id is an activity id only anchor Active Learning submissions (FK); hide them.
       setAssignments((assignmentsRes.data as Assignment[]).filter(a => !isActivityAnchorId(a.assignment_id)));
     }
-    if (!questionsRes.error && questionsRes.data) {
+    if (!questionsRes.error && questionsRes.data && changed('questions', questionsRes.data)) {
       setQuestions(questionsRes.data as Question[]);
     }
-    if (!repliesRes.error && repliesRes.data) {
+    if (!repliesRes.error && repliesRes.data && changed('replies', repliesRes.data)) {
       setReplies(repliesRes.data as Reply[]);
     }
-    if (!activitiesRes.error && activitiesRes.data) {
+    if (!activitiesRes.error && activitiesRes.data && changed('activities', activitiesRes.data)) {
       setActivities(activitiesRes.data as ActiveLearning[]);
     }
-    if (!profileRes.error && profileRes.data) {
+    if (!profileRes.error && profileRes.data && changed('profile', profileRes.data)) {
       const p = profileRes.data as SiteProfile;
       setSiteProfile({ ...DEFAULT_PROFILE, ...p });
       if (p.semester_schedules) {
         try { setSemesterSchedules(JSON.parse(p.semester_schedules)); } catch { /* ignore */ }
       }
     }
-    if (!visitsRes.error && visitsRes.data) {
+    if (!visitsRes.error && visitsRes.data && changed('visits', visitsRes.data)) {
       const rows = visitsRes.data as StudentCourseVisit[];
       setVisits(rows.filter(v => v.course_id));
       setLoginLogs(rows.filter(v => !v.course_id));
     }
-    if (!submissionsRes.error && submissionsRes.data) {
+    if (!submissionsRes.error && submissionsRes.data && changed('submissions', submissionsRes.data)) {
       setSubmissions(submissionsRes.data as AssignmentSubmission[]);
     }
-    if (!studentsRes.error && studentsRes.data) {
+    if (!studentsRes.error && studentsRes.data && changed('students', studentsRes.data)) {
       setAllStudents(studentsRes.data as StudentProfile[]);
     }
   };
+
+  // ── Live updates ───────────────────────────────────────────────────────────
+  // New materials, assignments, activities, submissions, questions etc. appear without
+  // a reload. Supabase Realtime pushes changes as they happen (for tables added to the
+  // supabase_realtime publication); a refresh while the tab is visible (every 30 s, or
+  // every 3 min once Realtime is seen working) and when the tab regains focus covers the rest.
+  useEffect(() => {
+    const LIVE_TABLES = [
+      'courses', 'materials', 'assignments', 'active_learning', 'assignment_submissions',
+      'questions', 'replies', 'student_course_visits', 'students',
+    ];
+    const POLL_MS = 30 * 1000;
+    const POLL_WITH_REALTIME_MS = 3 * 60 * 1000;
+    let realtimeSeen = false;
+    let running = false;
+    let again = false;
+    let soonTimer: number | undefined;
+    let lastRun = Date.now();
+
+    const run = async () => {
+      if (running) { again = true; return; }
+      running = true;
+      lastRun = Date.now();
+      try { await loadAllData({ live: true }); } catch { /* offline; next round will retry */ }
+      running = false;
+      if (again) { again = false; run(); }
+    };
+    // Several changes often arrive together (e.g. "save all" grades): refresh once.
+    const soon = () => {
+      window.clearTimeout(soonTimer);
+      soonTimer = window.setTimeout(run, 500);
+    };
+
+    const channel = supabase.channel('live-data');
+    LIVE_TABLES.forEach(table =>
+      channel.on('postgres_changes', { event: '*', schema: 'public', table }, () => { realtimeSeen = true; soon(); }));
+    channel.subscribe();
+
+    const poll = window.setInterval(() => {
+      const every = realtimeSeen ? POLL_WITH_REALTIME_MS : POLL_MS;
+      if (document.visibilityState === 'visible' && Date.now() - lastRun >= every - 1000) run();
+    }, POLL_MS);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastRun > 5000) soon();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+
+    return () => {
+      window.clearTimeout(soonTimer);
+      window.clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+      supabase.removeChannel(channel);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSaveProfile = async (data: Partial<SiteProfile>) => {
     const { error } = await supabase
@@ -1083,6 +1153,7 @@ export default function App() {
       // Fire-and-forget: clear any student OAuth session without blocking
       supabase.auth.signOut().catch(() => {});
       setStudentProfile(null);
+      startAdminSession();
       setRole('admin');
       setShowLoginModal(false);
       setAdminPassword('');
@@ -1093,6 +1164,7 @@ export default function App() {
   };
 
   const handleAdminLogout = () => {
+    endAdminSession();
     roleRef.current = 'guest';
     setRole('guest');
     setCurrentPage('courses');
@@ -1447,12 +1519,47 @@ export default function App() {
   };
 
   // Navigate to course in main view with specific tab
+  // Opens in a new browser tab so the back office / dashboard stays where it was.
   const handleBackOfficeNavigateToCourse = (courseId: string, tab: string, itemId?: string) => {
-    setSelectedCourseId(courseId);
-    setCourseDetailTab(tab as 'info' | 'materials' | 'assignments' | 'qa' | 'active_learning' | 'reflection');
-    setCurrentPage('courses');
-    setFocusItemId(itemId ?? null);
+    openCourseInNewTab(courseId, tab, itemId);
   };
+
+  // A tab opened from such a link: show that course, tab and item once data is loaded.
+  const pendingCourseLinkRef = useRef<CourseLink | null>(readCourseLink());
+  const showCourseLink = (link: CourseLink) => {
+    const course = courses.find(c => c.course_id === link.courseId);
+    if (course) { setSemester(course.semester_id); setYear(course.year); }
+    setCurrentPage('courses');
+    setSelectedCourseId(link.courseId);
+    setCourseDetailTab(link.tab);
+    setFocusItemId(link.itemId);
+  };
+  useEffect(() => {
+    const link = pendingCourseLinkRef.current;
+    if (!link || !courses.length) return;
+    if (!courses.some(c => c.course_id === link.courseId)) {
+      pendingCourseLinkRef.current = null;
+      clearCourseLink();
+      return;
+    }
+    const finish = () => { pendingCourseLinkRef.current = null; clearCourseLink(); };
+    if (role === 'admin') { showCourseLink(link); finish(); return; }
+    if (role === 'student' && studentProfile?.id) {
+      const enrolled = visits.some(v => v.student_id === studentProfile.id && v.course_id === link.courseId);
+      if (enrolled) showCourseLink(link);
+      else openCourseOrPromptCode(link.courseId, visits, studentProfile.id);
+      finish();
+      return;
+    }
+    // Still a guest: give a returning student's session a moment, then ask to log in.
+    if (authStatus === 'pending') return;
+    const t = window.setTimeout(() => {
+      if (pendingCourseLinkRef.current !== link || roleRef.current !== 'guest') return;
+      finish();
+      handleSelectCourse(link.courseId);
+    }, 2500);
+    return () => window.clearTimeout(t);
+  }, [courses, role, studentProfile, visits, authStatus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleAddCourseClick = () => {
     setEditingCourse(null);
@@ -1856,10 +1963,7 @@ export default function App() {
             visits={visits}
             allStudents={allStudents}
             onNavigateCourses={() => setCurrentPage('courses')}
-            onSelectCourse={(id, section, itemId) => {
-              setSelectedCourseId(id); setCurrentPage('courses');
-              if (itemId && (section === 'materials' || section === 'assignments' || section === 'active_learning')) openCourseItem(section, itemId);
-            }}
+            onSelectCourse={(id, section, itemId) => openCourseInNewTab(id, section, itemId)}
           />
         ) : currentPage === 'profile' ? (
           <ProfilePage
