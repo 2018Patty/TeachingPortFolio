@@ -981,6 +981,8 @@ export default function App() {
   };
 
   const handleDeleteQuestion = async (questionId: string) => {
+    const q = questions.find(x => x.question_id === questionId);
+    if (!q || !canEditQuestion(q)) { alert('ลบได้เฉพาะกระทู้ของตนเอง'); return; }
     if (!confirm('ลบกระทู้นี้และการตอบกลับทั้งหมด?')) return;
     const { error } = await supabase.from('questions').delete().eq('question_id', questionId);
     if (error) { alert(`ไม่สามารถลบคำถามได้: ${error.message}`); return; }
@@ -2680,7 +2682,7 @@ export default function App() {
                                           <span>แก้ไข</span>
                                         </button>
                                       )}
-                                      {role === 'admin' && (
+                                      {canEditQuestion(q) && (
                                         <button onClick={() => handleDeleteQuestion(q.question_id)} className="p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition shrink-0" title="ลบกระทู้">
                                           <Trash2 size={13} />
                                         </button>
