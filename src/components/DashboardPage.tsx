@@ -822,7 +822,7 @@ export const DashboardPage: React.FC<DashboardProps> = ({
                         const answered = replies.some(r => r.question_id === q.question_id);
                         return (
                           <tr key={q.question_id} className={`border-b border-slate-50 cursor-pointer hover:bg-amber-50/40 ${i % 2 === 0 ? 'bg-white' : 'bg-slate-50/40'}`} onClick={() => { close(); onSelectCourse(q.course_id, 'qa'); }}>
-                            <td className="px-4 py-2.5 font-medium text-slate-800 leading-snug">{q.content}</td>
+                            <td className="px-4 py-2.5 font-medium text-slate-800 leading-snug whitespace-pre-line">{q.content}</td>
                             <td className="px-3 py-2.5 text-indigo-600 font-bold text-[10px]">{course?.course_code}</td>
                             <td className="px-3 py-2.5 text-slate-500 text-[10px]">{q.author_name}</td>
                             <td className="px-3 py-2.5 text-center">

@@ -9,6 +9,7 @@ import {
   Plus, 
   Trash2, 
   Edit, 
+  Save,
   FileText, 
   Video, 
   Presentation, 
@@ -72,6 +73,7 @@ import { PDPAPrivacyModal } from './components/PDPAPrivacyModal';
 import { supabase } from '@/lib/supabase';
 import { openCourseInNewTab, readCourseLink, clearCourseLink, type CourseLink } from './utils/courseLink';
 import { hasAdminSession, startAdminSession, endAdminSession } from './utils/adminSession';
+import { newQuestionId, isQuestionOwner } from './utils/qaOwner';
 
 const DEFAULT_PROFILE: SiteProfile = {
   profile_name: 'ผศ.ดร.ภัทราพร วรินทรเวช',
@@ -250,6 +252,10 @@ export default function App() {
   const [replies, setReplies] = useState<Reply[]>([]);
   const [questionForm, setQuestionForm] = useState({ author_name: '', content: '' });
   const [showQuestionForm, setShowQuestionForm] = useState(false);
+  // Editing a thread: the question's poster (or the instructor) can change its text.
+  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const [editingQuestionText, setEditingQuestionText] = useState('');
+  const [savingQuestionEdit, setSavingQuestionEdit] = useState(false);
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null);
   const [replyForm, setReplyForm] = useState({ author_name: '', content: '' });
   const [assignmentForm, setAssignmentForm] = useState({
@@ -912,7 +918,7 @@ export default function App() {
   const handlePostQuestion = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!selectedCourseId || !questionForm.author_name.trim() || !questionForm.content.trim()) return;
-    const question_id = `q-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    const question_id = newQuestionId(role === 'student' ? studentProfile?.id : null);
     const newQ: Question = {
       question_id,
       course_id: selectedCourseId,
@@ -949,6 +955,29 @@ export default function App() {
     const { error } = await supabase.from('replies').delete().eq('reply_id', replyId);
     if (error) { alert(`ไม่สามารถลบได้: ${error.message}`); return; }
     setReplies(replies.filter((r: Reply) => r.reply_id !== replyId));
+  };
+
+  const canEditQuestion = (q: Question) =>
+    role === 'admin' || (role === 'student' && isQuestionOwner(q, studentProfile));
+
+  const startEditQuestion = (q: Question) => {
+    setEditingQuestionId(q.question_id);
+    setEditingQuestionText(q.content);
+  };
+
+  const handleSaveQuestionEdit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const q = questions.find(x => x.question_id === editingQuestionId);
+    const content = editingQuestionText.trim();
+    if (!q || !content || savingQuestionEdit) return;
+    if (!canEditQuestion(q)) { alert('แก้ไขได้เฉพาะกระทู้ของตนเอง'); return; }
+    setSavingQuestionEdit(true);
+    const { error } = await supabase.from('questions').update({ content }).eq('question_id', q.question_id);
+    setSavingQuestionEdit(false);
+    if (error) { alert(`ไม่สามารถแก้ไขกระทู้ได้: ${error.message}`); return; }
+    setQuestions(prev => prev.map(x => (x.question_id === q.question_id ? { ...x, content } : x)));
+    setEditingQuestionId(null);
+    setEditingQuestionText('');
   };
 
   const handleDeleteQuestion = async (questionId: string) => {
@@ -2594,6 +2623,7 @@ export default function App() {
                                 required
                                 value={questionForm.author_name}
                                 onChange={e => setQuestionForm(f => ({ ...f, author_name: e.target.value }))}
+                                onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}
                                 placeholder="ชื่อ-นามสกุล หรือรหัสนักศึกษา"
                                 className="w-full text-xs text-slate-900 border border-amber-200 rounded-xl px-3.5 py-2.5 focus:ring-2 focus:ring-amber-400 focus:outline-none bg-white"
                               />
@@ -2606,8 +2636,8 @@ export default function App() {
                               rows={3}
                               value={questionForm.content}
                               onChange={e => setQuestionForm(f => ({ ...f, content: e.target.value }))}
-                              placeholder="พิมพ์คำถามหรือหัวข้อที่ต้องการพูดคุย..."
-                              className="w-full text-xs text-slate-900 border border-amber-200 rounded-xl p-3 focus:ring-2 focus:ring-amber-400 focus:outline-none bg-white leading-relaxed"
+                              placeholder="พิมพ์คำถามหรือหัวข้อที่ต้องการพูดคุย... (กด Enter เพื่อขึ้นบรรทัดใหม่)"
+                              className="w-full text-xs text-slate-900 border border-amber-200 rounded-xl p-3 resize-y focus:ring-2 focus:ring-amber-400 focus:outline-none bg-white leading-relaxed"
                             />
                           </div>
                           <div className="flex items-center justify-end gap-2">
@@ -2639,13 +2669,55 @@ export default function App() {
                                         </span>
                                       )}
                                     </div>
-                                    {role === 'admin' && (
-                                      <button onClick={() => handleDeleteQuestion(q.question_id)} className="p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition shrink-0" title="ลบกระทู้">
-                                        <Trash2 size={13} />
-                                      </button>
-                                    )}
+                                    <div className="flex items-center gap-0.5 shrink-0">
+                                      {canEditQuestion(q) && editingQuestionId !== q.question_id && (
+                                        <button
+                                          onClick={() => startEditQuestion(q)}
+                                          className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-400 hover:text-amber-700 hover:bg-amber-50 rounded-lg transition"
+                                          title="แก้ไขกระทู้"
+                                        >
+                                          <Edit size={12} />
+                                          <span>แก้ไข</span>
+                                        </button>
+                                      )}
+                                      {role === 'admin' && (
+                                        <button onClick={() => handleDeleteQuestion(q.question_id)} className="p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition shrink-0" title="ลบกระทู้">
+                                          <Trash2 size={13} />
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
-                                  <p className="text-xs text-slate-800 leading-relaxed mt-2 pl-9">{q.content}</p>
+                                  {editingQuestionId === q.question_id ? (
+                                    <form onSubmit={handleSaveQuestionEdit} className="mt-2 pl-9 space-y-2">
+                                      <textarea
+                                        required
+                                        rows={4}
+                                        autoFocus
+                                        value={editingQuestionText}
+                                        onChange={e => setEditingQuestionText(e.target.value)}
+                                        className="w-full text-xs text-slate-900 border border-amber-200 rounded-xl p-3 leading-relaxed resize-y focus:ring-2 focus:ring-amber-400 focus:outline-none bg-white"
+                                      />
+                                      <div className="flex items-center justify-end gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() => { setEditingQuestionId(null); setEditingQuestionText(''); }}
+                                          className="text-xs text-slate-500 hover:text-slate-800 font-medium px-3 py-1.5 rounded-xl hover:bg-slate-100 transition"
+                                        >
+                                          ยกเลิก
+                                        </button>
+                                        <button
+                                          type="submit"
+                                          disabled={savingQuestionEdit || !editingQuestionText.trim() || editingQuestionText.trim() === q.content}
+                                          className="flex items-center gap-1.5 text-xs font-bold text-white bg-amber-500 hover:bg-amber-600 px-4 py-2 rounded-xl transition disabled:opacity-50"
+                                        >
+                                          {savingQuestionEdit ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
+                                          <span>บันทึกการแก้ไข</span>
+                                        </button>
+                                      </div>
+                                    </form>
+                                  ) : (
+                                    <p className="text-xs text-slate-800 leading-relaxed mt-2 pl-9 whitespace-pre-line">{q.content}</p>
+                                  )}
                                   {threadReplies.length > 0 && (
                                     <p className="text-[10px] text-slate-400 mt-2 pl-9">{threadReplies.length} การตอบกลับ</p>
                                   )}
@@ -2671,7 +2743,7 @@ export default function App() {
                                               </span>
                                             )}
                                           </div>
-                                          <p className="text-xs text-slate-700 leading-relaxed">{r.content}</p>
+                                          <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">{r.content}</p>
                                         </div>
                                         {role === 'admin' && (
                                           <button onClick={() => handleDeleteReply(r.reply_id)} className="p-1 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition shrink-0 mt-0.5" title="ลบการตอบกลับ">
@@ -2695,6 +2767,7 @@ export default function App() {
                                           required
                                           value={replyForm.author_name}
                                           onChange={e => setReplyForm(f => ({ ...f, author_name: e.target.value }))}
+                                          onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}
                                           placeholder={role === 'admin' ? 'ชื่ออาจารย์' : 'ชื่อ-นามสกุล'}
                                           className="w-full text-xs text-slate-900 border border-slate-200 rounded-xl px-3.5 py-2.5 focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white"
                                         />
@@ -2707,8 +2780,8 @@ export default function App() {
                                         rows={3}
                                         value={replyForm.content}
                                         onChange={e => setReplyForm(f => ({ ...f, content: e.target.value }))}
-                                        placeholder="พิมพ์การตอบกลับ..."
-                                        className="w-full text-xs text-slate-900 border border-slate-200 rounded-xl p-3 focus:ring-2 focus:ring-indigo-500 focus:outline-none leading-relaxed"
+                                        placeholder="พิมพ์การตอบกลับ... (กด Enter เพื่อขึ้นบรรทัดใหม่)"
+                                        className="w-full text-xs text-slate-900 border border-slate-200 rounded-xl p-3 resize-y focus:ring-2 focus:ring-indigo-500 focus:outline-none leading-relaxed"
                                       />
                                     </div>
                                     <div className="flex items-center justify-end gap-2">
