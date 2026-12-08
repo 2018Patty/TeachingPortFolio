@@ -73,7 +73,7 @@ import { PDPAPrivacyModal } from './components/PDPAPrivacyModal';
 import { supabase } from '@/lib/supabase';
 import { openCourseInNewTab, readCourseLink, clearCourseLink, type CourseLink } from './utils/courseLink';
 import { hasAdminSession, startAdminSession, endAdminSession } from './utils/adminSession';
-import { newQuestionId, isQuestionOwner } from './utils/qaOwner';
+import { newQuestionId, newReplyId, isQuestionOwner, isReplyOwner } from './utils/qaOwner';
 
 const DEFAULT_PROFILE: SiteProfile = {
   profile_name: 'ผศ.ดร.ภัทราพร วรินทรเวช',
@@ -256,6 +256,10 @@ export default function App() {
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
   const [editingQuestionText, setEditingQuestionText] = useState('');
   const [savingQuestionEdit, setSavingQuestionEdit] = useState(false);
+  // Editing a reply: its poster (or the instructor) can change its text.
+  const [editingReplyId, setEditingReplyId] = useState<string | null>(null);
+  const [editingReplyText, setEditingReplyText] = useState('');
+  const [savingReplyEdit, setSavingReplyEdit] = useState(false);
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null);
   const [replyForm, setReplyForm] = useState({ author_name: '', content: '' });
   const [assignmentForm, setAssignmentForm] = useState({
@@ -935,7 +939,7 @@ export default function App() {
   const handlePostReply = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!replyTargetId || !replyForm.author_name.trim() || !replyForm.content.trim()) return;
-    const reply_id = `r-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    const reply_id = newReplyId(role === 'student' ? studentProfile?.id : null);
     const newReply: Reply = {
       reply_id,
       question_id: replyTargetId,
@@ -950,7 +954,27 @@ export default function App() {
     setReplyTargetId(null);
   };
 
+  const canEditReply = (r: Reply) =>
+    role === 'admin' || (role === 'student' && isReplyOwner(r, studentProfile));
+
+  const handleSaveReplyEdit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const r = replies.find(x => x.reply_id === editingReplyId);
+    const content = editingReplyText.trim();
+    if (!r || !content || savingReplyEdit) return;
+    if (!canEditReply(r)) { alert('แก้ไขได้เฉพาะคำตอบของตนเอง'); return; }
+    setSavingReplyEdit(true);
+    const { error } = await supabase.from('replies').update({ content }).eq('reply_id', r.reply_id);
+    setSavingReplyEdit(false);
+    if (error) { alert(`ไม่สามารถแก้ไขคำตอบได้: ${error.message}`); return; }
+    setReplies(prev => prev.map(x => (x.reply_id === r.reply_id ? { ...x, content } : x)));
+    setEditingReplyId(null);
+    setEditingReplyText('');
+  };
+
   const handleDeleteReply = async (replyId: string) => {
+    const r = replies.find(x => x.reply_id === replyId);
+    if (!r || !canEditReply(r)) { alert('ลบได้เฉพาะคำตอบของตนเอง'); return; }
     if (!confirm('ลบการตอบกลับนี้?')) return;
     const { error } = await supabase.from('replies').delete().eq('reply_id', replyId);
     if (error) { alert(`ไม่สามารถลบได้: ${error.message}`); return; }
@@ -2745,12 +2769,52 @@ export default function App() {
                                               </span>
                                             )}
                                           </div>
-                                          <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">{r.content}</p>
+                                          {editingReplyId === r.reply_id ? (
+                                            <form onSubmit={handleSaveReplyEdit} className="space-y-2 pt-1">
+                                              <textarea
+                                                required
+                                                rows={3}
+                                                autoFocus
+                                                value={editingReplyText}
+                                                onChange={e => setEditingReplyText(e.target.value)}
+                                                className="w-full text-xs text-slate-900 border border-slate-200 rounded-xl p-3 leading-relaxed resize-y focus:ring-2 focus:ring-indigo-500 focus:outline-none bg-white"
+                                              />
+                                              <div className="flex items-center justify-end gap-2">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => { setEditingReplyId(null); setEditingReplyText(''); }}
+                                                  className="text-xs text-slate-500 hover:text-slate-800 font-medium px-3 py-1.5 rounded-xl hover:bg-slate-100 transition"
+                                                >
+                                                  ยกเลิก
+                                                </button>
+                                                <button
+                                                  type="submit"
+                                                  disabled={savingReplyEdit || !editingReplyText.trim() || editingReplyText.trim() === r.content}
+                                                  className="flex items-center gap-1.5 text-xs font-bold text-white bg-[#4F46E5] hover:bg-indigo-700 px-4 py-2 rounded-xl transition disabled:opacity-50"
+                                                >
+                                                  {savingReplyEdit ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
+                                                  <span>บันทึกการแก้ไข</span>
+                                                </button>
+                                              </div>
+                                            </form>
+                                          ) : (
+                                            <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line">{r.content}</p>
+                                          )}
                                         </div>
-                                        {role === 'admin' && (
-                                          <button onClick={() => handleDeleteReply(r.reply_id)} className="p-1 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition shrink-0 mt-0.5" title="ลบการตอบกลับ">
-                                            <Trash2 size={12} />
-                                          </button>
+                                        {canEditReply(r) && editingReplyId !== r.reply_id && (
+                                          <div className="flex items-center gap-0.5 shrink-0">
+                                            <button
+                                              onClick={() => { setEditingReplyId(r.reply_id); setEditingReplyText(r.content); }}
+                                              className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-400 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition"
+                                              title="แก้ไขคำตอบ"
+                                            >
+                                              <Edit size={11} />
+                                              <span>แก้ไข</span>
+                                            </button>
+                                            <button onClick={() => handleDeleteReply(r.reply_id)} className="p-1 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition mt-0.5" title="ลบการตอบกลับ">
+                                              <Trash2 size={12} />
+                                            </button>
+                                          </div>
                                         )}
                                       </div>
                                     ))}
