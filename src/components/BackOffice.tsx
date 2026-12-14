@@ -955,7 +955,7 @@ const CourseOverview: React.FC<{
   reflections: import('../types').TeachingReflection[];
   visits: StudentCourseVisit[];
   onEdit: () => void;
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string, itemId?: string) => void;
 }> = ({ course, materials, assignments, questions, replies, activities, reflections, visits, onEdit, onNavigate }) => {
   const weeks = course.total_weeks || 15;
   const courseVisits = visits.filter(v => v.course_id === course.course_id);

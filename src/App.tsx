@@ -45,7 +45,8 @@ import {
   File as FileIcon,
   Users as UsersIcon,
   ArrowUp,
-  ArrowDown
+  ArrowDown,
+  Copy,
 } from 'lucide-react';
 
 import { Role, StudentProfile, StudentCourseVisit, AssignmentSubmission, Course, Material, Assignment, MaterialType, AssignmentStatus, SiteProfile, Question, Reply, ActiveLearning, TeachingReflection, AL_TYPES, SemesterSchedule } from './types';
@@ -74,6 +75,7 @@ import { supabase } from '@/lib/supabase';
 import { openCourseInNewTab, readCourseLink, clearCourseLink, type CourseLink } from './utils/courseLink';
 import { hasAdminSession, startAdminSession, endAdminSession } from './utils/adminSession';
 import { newQuestionId, newReplyId, isQuestionOwner, isReplyOwner } from './utils/qaOwner';
+import { CopyItemsModal, type CopyKind, type CopyRow } from './components/CopyItemsModal';
 
 const DEFAULT_PROFILE: SiteProfile = {
   profile_name: 'ผศ.ดร.ภัทราพร วรินทรเวช',
@@ -210,6 +212,8 @@ export default function App() {
   // Material Form Modal state
   const [showMaterialModal, setShowMaterialModal] = useState(false);
   const [editingMaterial, setEditingMaterial] = useState<Material | null>(null);
+  // "Copy from another course" window for materials / Active Learning / assignments.
+  const [copyKind, setCopyKind] = useState<CopyKind | null>(null);
   const [materialForm, setMaterialForm] = useState({
     title: '',
     type: 'slides' as MaterialType,
@@ -231,7 +235,7 @@ export default function App() {
   const [activities, setActivities] = useState<ActiveLearning[]>([]);
   const [showActivityModal, setShowActivityModal] = useState(false);
   const [editingActivity, setEditingActivity] = useState<ActiveLearning | null>(null);
-  const [activityForm, setActivityForm] = useState({ type_id: '', title: '', description: '', duration: '', file_url: '' });
+  const [activityForm, setActivityForm] = useState({ type_id: '', title: '', description: '', duration: '', week_number: 1, file_url: '' });
   const [activityVideos, setActivityVideos] = useState<AttachmentLink[]>([]);
   const [activityFiles, setActivityFiles] = useState<File[]>([]);
   const [activityUploading, setActivityUploading] = useState(false);
@@ -1175,6 +1179,55 @@ export default function App() {
   );
 
   const activeCourse = courses.find((c) => c.course_id === selectedCourseId);
+
+  // Copy chosen materials / activities / assignments from another course into this one.
+  // `week` null keeps each item's own week. New ids keep the chosen order.
+  const handleCopyItems = async (rows: CopyRow[], week: number | null) => {
+    if (!selectedCourseId || !copyKind || !rows.length) return;
+    const base = Date.now();
+    const newId = (prefix: string, i: number) => `${prefix}-${base + i}-${Math.random().toString(36).slice(2, 9)}`;
+    const clone = <T extends { created_at?: string; week_number?: number }>(row: T) => {
+      const { created_at: _created, ...rest } = row;
+      return { ...rest, course_id: selectedCourseId, ...(week ? { week_number: week } : {}) };
+    };
+    let firstId = '';
+    if (copyKind === 'materials') {
+      const added: Material[] = (rows as Material[]).map((r, i) => ({ ...clone(r), material_id: newId('mat', i) }));
+      const { error } = await supabase.from('materials').insert(added);
+      if (error) throw error;
+      setMaterials(prev => [...prev, ...added]);
+      firstId = added[0].material_id;
+    } else if (copyKind === 'assignments') {
+      const added: Assignment[] = (rows as Assignment[]).map((r, i) => ({ ...clone(r), assignment_id: newId('asm', i) }));
+      const { error } = await supabase.from('assignments').insert(added);
+      if (error) throw error;
+      setAssignments(prev => [...prev, ...added]);
+      firstId = added[0].assignment_id;
+    } else {
+      const added: ActiveLearning[] = (rows as ActiveLearning[]).map((r, i) => ({ ...clone(r), activity_id: newId('al', i) }));
+      const { error } = await supabase.from('active_learning').insert(added);
+      if (error) throw error;
+      setActivities(prev => [...prev, ...added]);
+      firstId = added[0].activity_id;
+    }
+    // Show where the copies landed.
+    setCourseDetailTab(copyKind);
+    setFocusItemId(firstId);
+    setCopyKind(null);
+  };
+
+  const copyFromOtherCourseButton = (kind: CopyKind, closeAddForm: () => void) => (
+    <div className="px-6 pt-4">
+      <button
+        type="button"
+        onClick={() => { closeAddForm(); setCopyKind(kind); }}
+        className="w-full flex items-center justify-center gap-2 text-xs font-bold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-dashed border-slate-300 px-4 py-2.5 rounded-xl transition"
+      >
+        <Copy size={13} />
+        คัดลอกจากวิชาอื่น (เลือกวิชา สัปดาห์ และรายการ)
+      </button>
+    </div>
+  );
   const activeCourseMaterials = materials.filter((m) => m.course_id === selectedCourseId);
   const activeCourseAssignments = assignments.filter((a) => a.course_id === selectedCourseId);
   const activeCourseQuestions = questions.filter((q: Question) => q.course_id === selectedCourseId);
@@ -3786,6 +3839,19 @@ export default function App() {
       )}
 
       {/* 5.3 Material Create/Edit Modal Form */}
+      {copyKind && activeCourse && (
+        <CopyItemsModal
+          kind={copyKind}
+          targetCourse={activeCourse}
+          courses={courses}
+          materials={materials}
+          assignments={assignments}
+          activities={activities}
+          onClose={() => setCopyKind(null)}
+          onCopy={handleCopyItems}
+        />
+      )}
+
       {showMaterialModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-lg rounded-3xl border border-slate-200 shadow-xl overflow-hidden animate-in fade-in zoom-in duration-150">
@@ -3798,6 +3864,7 @@ export default function App() {
                 <X size={15} />
               </button>
             </div>
+            {!editingMaterial && copyFromOtherCourseButton('materials', resetMaterialModal)}
 
             {/* Mode toggle */}
             <div className="flex border-b border-slate-100">
@@ -4013,6 +4080,12 @@ export default function App() {
               </button>
             </div>
 
+            {!editingAssignment && copyFromOtherCourseButton('assignments', () => {
+              setShowAssignmentModal(false); setEditingAssignment(null);
+              setAssignmentForm({ title: '', description: '', due_date: '2026-06-30', week_number: 1, attachment_url: '', status: 'open' });
+              setAssignmentLinks([]);
+            })}
+
             {/* Form list and fields */}
             <form onSubmit={handleAddAssignment} className="p-6 space-y-4">
               <div className="space-y-1">
@@ -4180,6 +4253,7 @@ export default function App() {
                 <X size={15} />
               </button>
             </div>
+            {!editingActivity && copyFromOtherCourseButton('active_learning', resetActivityModal)}
             <form onSubmit={handleSaveActivity} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
               {/* Type selector */}
               <div className="space-y-1">
