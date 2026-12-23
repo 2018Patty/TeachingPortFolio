@@ -5,10 +5,12 @@ import { hasRegisteredUnsavedWork } from '../utils/unsavedWork';
 // Each build gives the main script a new hashed name (/assets/index-<hash>.js), so we
 // re-read index.html now and then and compare it with the script this tab is running.
 // The reload waits until it cannot lose work: no unsaved grades, no open form dialog,
-// and nobody typing in a field.
+// and nobody typing in a field. Each tab also waits a random 0–90 s first, so that
+// all open tabs don't reload (and reload their data) at the same moment.
 
 const CHECK_EVERY_MS = 3 * 60 * 1000;
 const SAFE_RETRY_MS = 5 * 1000;
+const MAX_SPREAD_MS = 90 * 1000;
 const SCRIPT_RE = /\/assets\/index-[\w-]+\.js/;
 const TRIED_KEY = 'auto-update-tried';
 
@@ -47,10 +49,12 @@ export const AutoUpdate = () => {
 
     let stopped = false;
     let waitTimer: number | undefined;
+    let reloadAfter = 0;
 
     const reloadWhenSafe = (latest: string) => {
       if (stopped) return;
-      if (safeToReload()) {
+      if (!reloadAfter) reloadAfter = Date.now() + Math.random() * MAX_SPREAD_MS;
+      if (Date.now() >= reloadAfter && safeToReload()) {
         writeTried(latest);
         window.location.reload();
         return;

@@ -287,118 +287,191 @@ export default function App() {
     return true;
   };
 
-  // `live`: a background refresh. It skips the site settings, and for non-admins the
-  // student list and visit log, to keep the repeated downloads small.
-  const loadAllData = async ({ live = false }: { live?: boolean } = {}) => {
-    const skipped = Promise.resolve({ data: null, error: null });
-    const adminData = !live || roleRef.current === 'admin';
-    const [coursesRes, materialsRes, assignmentsRes, questionsRes, repliesRes, activitiesRes, profileRes, visitsRes, submissionsRes, studentsRes] = await Promise.all([
-      supabase.from('courses').select('*').order('year', { ascending: false }),
-      supabase.from('materials').select('*'),
-      supabase.from('assignments').select('*'),
-      supabase.from('questions').select('*').order('created_at', { ascending: true }),
-      supabase.from('replies').select('*').order('created_at', { ascending: true }),
-      supabase.from('active_learning').select('*').order('created_at', { ascending: true }),
-      live ? skipped : supabase.from('site_settings').select('*').eq('id', 1).maybeSingle(),
-      adminData ? supabase.from('student_course_visits').select('*').order('visited_at', { ascending: false }) : skipped,
-      supabase.from('assignment_submissions').select('*').order('submitted_at', { ascending: false }),
-      adminData ? supabase.from('students').select('*') : skipped,
-    ]);
-    if (coursesRes.error) {
-      console.error('[DB] courses error:', coursesRes.error.message, coursesRes.error);
-      setDbError(`DB Error: ${coursesRes.error.message}`);
-    } else if (coursesRes.data) {
-      setDbError('');
-      if (changed('courses', coursesRes.data)) setCourses(coursesRes.data as Course[]);
-    } else {
-      setDbError('DB returned null (check RLS policies)');
+  // ── Loading data ─────────────────────────────────────────────────────────
+  // Each table loads on its own, so a background refresh can fetch only what changed.
+  // Every request gives up after a while, so a slow or stuck database shows an error
+  // instead of leaving the page waiting forever.
+  type TableKey = 'courses' | 'materials' | 'assignments' | 'questions' | 'replies' | 'activities'
+    | 'profile' | 'visits' | 'submissions' | 'students';
+  const ALL_TABLES: TableKey[] = ['courses', 'materials', 'assignments', 'questions', 'replies', 'activities', 'profile', 'visits', 'submissions', 'students'];
+  const QUERY_TIMEOUT_MS = 20 * 1000;
+  // Tables that loaded at least once; the admin login needs the settings row.
+  const loadedOkRef = useRef<Set<TableKey>>(new Set());
+
+  const timeoutSignal = (ms: number) => {
+    const ctrl = new AbortController();
+    window.setTimeout(() => ctrl.abort(), ms);
+    return ctrl.signal;
+  };
+
+  const queryTable = (key: TableKey) => {
+    const signal = timeoutSignal(QUERY_TIMEOUT_MS);
+    switch (key) {
+      case 'courses': return supabase.from('courses').select('*').order('year', { ascending: false }).abortSignal(signal);
+      case 'materials': return supabase.from('materials').select('*').abortSignal(signal);
+      case 'assignments': return supabase.from('assignments').select('*').abortSignal(signal);
+      case 'questions': return supabase.from('questions').select('*').order('created_at', { ascending: true }).abortSignal(signal);
+      case 'replies': return supabase.from('replies').select('*').order('created_at', { ascending: true }).abortSignal(signal);
+      case 'activities': return supabase.from('active_learning').select('*').order('created_at', { ascending: true }).abortSignal(signal);
+      case 'profile': return supabase.from('site_settings').select('*').eq('id', 1).abortSignal(signal).maybeSingle();
+      case 'visits': return supabase.from('student_course_visits').select('*').order('visited_at', { ascending: false }).abortSignal(signal);
+      case 'submissions': return supabase.from('assignment_submissions').select('*').order('submitted_at', { ascending: false }).abortSignal(signal);
+      case 'students': return supabase.from('students').select('*').abortSignal(signal);
     }
-    if (!materialsRes.error && materialsRes.data && changed('materials', materialsRes.data)) {
-      setMaterials(materialsRes.data as Material[]);
-    }
-    if (!assignmentsRes.error && assignmentsRes.data && changed('assignments', assignmentsRes.data)) {
-      // Rows whose id is an activity id only anchor Active Learning submissions (FK); hide them.
-      setAssignments((assignmentsRes.data as Assignment[]).filter(a => !isActivityAnchorId(a.assignment_id)));
-    }
-    if (!questionsRes.error && questionsRes.data && changed('questions', questionsRes.data)) {
-      setQuestions(questionsRes.data as Question[]);
-    }
-    if (!repliesRes.error && repliesRes.data && changed('replies', repliesRes.data)) {
-      setReplies(repliesRes.data as Reply[]);
-    }
-    if (!activitiesRes.error && activitiesRes.data && changed('activities', activitiesRes.data)) {
-      setActivities(activitiesRes.data as ActiveLearning[]);
-    }
-    if (!profileRes.error && profileRes.data && changed('profile', profileRes.data)) {
-      const p = profileRes.data as SiteProfile;
+  };
+
+  const applyTable = (key: TableKey, data: unknown) => {
+    if (key === 'profile') {
+      if (!data || !changed('profile', data)) return;
+      const p = data as SiteProfile;
       setSiteProfile({ ...DEFAULT_PROFILE, ...p });
       if (p.semester_schedules) {
         try { setSemesterSchedules(JSON.parse(p.semester_schedules)); } catch { /* ignore */ }
       }
+      return;
     }
-    if (!visitsRes.error && visitsRes.data && changed('visits', visitsRes.data)) {
-      const rows = visitsRes.data as StudentCourseVisit[];
-      setVisits(rows.filter(v => v.course_id));
-      setLoginLogs(rows.filter(v => !v.course_id));
-    }
-    if (!submissionsRes.error && submissionsRes.data && changed('submissions', submissionsRes.data)) {
-      setSubmissions(submissionsRes.data as AssignmentSubmission[]);
-    }
-    if (!studentsRes.error && studentsRes.data && changed('students', studentsRes.data)) {
-      setAllStudents(studentsRes.data as StudentProfile[]);
+    if (!changed(key, data)) return;
+    switch (key) {
+      case 'courses': setCourses(data as Course[]); break;
+      case 'materials': setMaterials(data as Material[]); break;
+      // Rows whose id is an activity id only anchor Active Learning submissions (FK); hide them.
+      case 'assignments': setAssignments((data as Assignment[]).filter(a => !isActivityAnchorId(a.assignment_id))); break;
+      case 'questions': setQuestions(data as Question[]); break;
+      case 'replies': setReplies(data as Reply[]); break;
+      case 'activities': setActivities(data as ActiveLearning[]); break;
+      case 'visits': {
+        const rows = data as StudentCourseVisit[];
+        setVisits(rows.filter(v => v.course_id));
+        setLoginLogs(rows.filter(v => !v.course_id));
+        break;
+      }
+      case 'submissions': setSubmissions(data as AssignmentSubmission[]); break;
+      case 'students': setAllStudents(data as StudentProfile[]); break;
     }
   };
 
-  // ── Live updates ───────────────────────────────────────────────────────────
-  // New materials, assignments, activities, submissions, questions etc. appear without
-  // a reload. Supabase Realtime pushes changes as they happen (for tables added to the
-  // supabase_realtime publication); a refresh while the tab is visible (every 30 s, or
-  // every 3 min once Realtime is seen working) and when the tab regains focus covers the rest.
-  useEffect(() => {
-    const LIVE_TABLES = [
-      'courses', 'materials', 'assignments', 'active_learning', 'assignment_submissions',
-      'questions', 'replies', 'student_course_visits', 'students',
-    ];
-    const POLL_MS = 30 * 1000;
-    const POLL_WITH_REALTIME_MS = 3 * 60 * 1000;
-    let realtimeSeen = false;
-    let running = false;
-    let again = false;
-    let soonTimer: number | undefined;
-    let lastRun = Date.now();
+  /** Load the given tables. Returns false if any of them failed or timed out. */
+  const loadTables = async (keys: TableKey[]): Promise<boolean> => {
+    const results = await Promise.all(keys.map(k =>
+      Promise.resolve(queryTable(k)).catch((e: Error) => ({ data: null, error: { message: e.message } }))));
+    let ok = true;
+    results.forEach((res, i) => {
+      const key = keys[i];
+      const failed = !!res.error || (res.data == null && key !== 'profile');
+      if (key === 'courses') {
+        if (failed) {
+          const msg = res.error?.message || '';
+          setDbError(/abort/i.test(msg) || !msg
+            ? 'ฐานข้อมูลไม่ตอบสนอง ระบบจะลองโหลดใหม่อัตโนมัติ'
+            : `โหลดข้อมูลไม่สำเร็จ: ${msg}`);
+        } else {
+          setDbError('');
+        }
+      }
+      if (failed) { ok = false; return; }
+      loadedOkRef.current.add(key);
+      applyTable(key, res.data);
+    });
+    return ok;
+  };
 
-    const run = async () => {
-      if (running) { again = true; return; }
+  const loadAllData = () => loadTables(ALL_TABLES);
+
+  // ── Live updates ───────────────────────────────────────────────────────────
+  // New materials, assignments, submissions, questions etc. appear without a reload,
+  // while keeping the load on the database small:
+  // - Supabase Realtime (for tables in the supabase_realtime publication) says which
+  //   table changed; only that table is fetched again, a moment later, once.
+  // - Otherwise a refresh every ~2 minutes while the tab is visible, at a random offset
+  //   so that open tabs don't all ask at the same moment.
+  // - When the database is slow or failing, wait longer and longer before trying again.
+  useEffect(() => {
+    const TABLE_KEY: Record<string, TableKey> = {
+      courses: 'courses', materials: 'materials', assignments: 'assignments', active_learning: 'activities',
+      assignment_submissions: 'submissions', questions: 'questions', replies: 'replies',
+      student_course_visits: 'visits', students: 'students',
+    };
+    const CONTENT: TableKey[] = ['courses', 'materials', 'assignments', 'activities', 'questions', 'replies', 'submissions'];
+    const ADMIN_ONLY: TableKey[] = ['visits', 'students'];
+    const POLL_MS = 2 * 60 * 1000;
+    const MAX_BACKOFF_MS = 15 * 60 * 1000;
+    const REALTIME_DELAY_MS = 2000;
+    const FOCUS_MIN_GAP_MS = 60 * 1000;
+
+    let stopped = false;
+    let running = false;
+    let failures = 0;
+    let lastRun = Date.now();
+    let pollTimer: number | undefined;
+    let dirtyTimer: number | undefined;
+    const dirty = new Set<TableKey>();
+
+    const isAdmin = () => roleRef.current === 'admin';
+    const pollTables = () => {
+      const keys = [...CONTENT, ...(isAdmin() ? ADMIN_ONLY : [])];
+      // Anything that never loaded (e.g. the database was down at page load) too.
+      ALL_TABLES.forEach(k => {
+        if (!loadedOkRef.current.has(k) && !keys.includes(k) && (isAdmin() || !ADMIN_ONLY.includes(k))) keys.push(k);
+      });
+      return keys;
+    };
+
+    const nextPollDelay = () => {
+      const base = failures ? Math.min(POLL_MS * 2 ** (failures - 1), MAX_BACKOFF_MS) : POLL_MS;
+      return base + Math.random() * 30 * 1000;
+    };
+    const schedulePoll = () => {
+      window.clearTimeout(pollTimer);
+      pollTimer = window.setTimeout(async () => {
+        if (document.visibilityState === 'visible') await run(pollTables());
+        if (!stopped) schedulePoll();
+      }, nextPollDelay());
+    };
+
+    const run = async (keys: TableKey[]) => {
+      if (stopped || running || !keys.length) { keys.forEach(k => dirty.add(k)); return; }
       running = true;
       lastRun = Date.now();
-      try { await loadAllData({ live: true }); } catch { /* offline; next round will retry */ }
+      let ok = false;
+      try { ok = await loadTables(keys); } catch { ok = false; }
       running = false;
-      if (again) { again = false; run(); }
+      failures = ok ? 0 : Math.min(failures + 1, 6);
+      // Changes announced while this ran (only when the database is answering).
+      if (ok && dirty.size) {
+        const more = [...dirty]; dirty.clear();
+        run(more);
+      }
     };
-    // Several changes often arrive together (e.g. "save all" grades): refresh once.
-    const soon = () => {
-      window.clearTimeout(soonTimer);
-      soonTimer = window.setTimeout(run, 500);
+
+    const onChange = (table: string) => {
+      const key = TABLE_KEY[table];
+      if (!key || (ADMIN_ONLY.includes(key) && !isAdmin())) return;
+      dirty.add(key);
+      if (failures) return;   // database struggling: leave it to the next scheduled try
+      window.clearTimeout(dirtyTimer);
+      dirtyTimer = window.setTimeout(() => {
+        const keys = [...dirty]; dirty.clear();
+        run(keys);
+      }, REALTIME_DELAY_MS);
     };
 
     const channel = supabase.channel('live-data');
-    LIVE_TABLES.forEach(table =>
-      channel.on('postgres_changes', { event: '*', schema: 'public', table }, () => { realtimeSeen = true; soon(); }));
+    Object.keys(TABLE_KEY).forEach(table =>
+      channel.on('postgres_changes', { event: '*', schema: 'public', table }, () => onChange(table)));
     channel.subscribe();
 
-    const poll = window.setInterval(() => {
-      const every = realtimeSeen ? POLL_WITH_REALTIME_MS : POLL_MS;
-      if (document.visibilityState === 'visible' && Date.now() - lastRun >= every - 1000) run();
-    }, POLL_MS);
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastRun > 5000) soon();
+      if (document.visibilityState !== 'visible' || failures) return;
+      if (Date.now() - lastRun > FOCUS_MIN_GAP_MS) run(pollTables());
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
+    schedulePoll();
 
     return () => {
-      window.clearTimeout(soonTimer);
-      window.clearInterval(poll);
+      stopped = true;
+      window.clearTimeout(pollTimer);
+      window.clearTimeout(dirtyTimer);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
       supabase.removeChannel(channel);
@@ -1242,18 +1315,25 @@ export default function App() {
     setAdminLoggingIn(true);
     setLoginError('');
     let storedPw = siteProfile.admin_password || 'admin123';
+    let fresh: string | undefined;
     try {
       const fetchPw = supabase.from('site_settings').select('admin_password').eq('id', 1).maybeSingle();
-      // Give up after 5 s and use the value loaded with the page
-      const timeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 5000));
+      // Give up after 8 s and use the value loaded with the page
+      const timeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 8000));
       const res = await Promise.race([fetchPw, timeout]);
-      const fresh = res && 'data' in res ? res.data?.admin_password : undefined;
+      fresh = res && 'data' in res ? res.data?.admin_password : undefined;
       if (fresh) {
         storedPw = fresh;
         setSiteProfile((prev: SiteProfile) => ({ ...prev, admin_password: fresh }));
       }
     } catch { /* offline — fall back to the loaded value */ }
     setAdminLoggingIn(false);
+    // Neither now nor at page load could the password be read: the database is not
+    // answering, so don't claim the password is wrong.
+    if (!fresh && !loadedOkRef.current.has('profile')) {
+      setLoginError('ฐานข้อมูลไม่ตอบสนองในขณะนี้ จึงตรวจรหัสผ่านไม่ได้ กรุณาลองใหม่อีกครั้งภายหลัง');
+      return;
+    }
     if (adminPassword.trim() === storedPw.trim()) {
       setShowAdminPassword(false);
       // Guard ref immediately so SIGNED_OUT callback cannot override admin role
