@@ -115,6 +115,9 @@ const caption = (text: string): Paragraph =>
 
 // ─── Table builder ────────────────────────────────────────────────────────────
 
+// What a section of the document is made of: paragraphs and tables.
+type Block = Paragraph | Table;
+
 function makeTable(headers: string[], rows: string[][]): Table {
   const headerRow = new TableRow({
     tableHeader: true,
@@ -154,8 +157,8 @@ function makeTable(headers: string[], rows: string[][]): Table {
       bottom: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' },
       left: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' },
       right: { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' },
-      insideH: { style: BorderStyle.SINGLE, size: 2, color: 'E2E8F0' },
-      insideV: { style: BorderStyle.SINGLE, size: 2, color: 'E2E8F0' },
+      insideHorizontal: { style: BorderStyle.SINGLE, size: 2, color: 'E2E8F0' },
+      insideVertical: { style: BorderStyle.SINGLE, size: 2, color: 'E2E8F0' },
     },
   });
 }
@@ -271,8 +274,8 @@ function buildMaterialsSection(materials: Material[]): Paragraph[] {
   return paras;
 }
 
-function buildActiveLearningSection(activities: ActiveLearning[]): Paragraph[] {
-  const paras: Paragraph[] = [h1('3. กิจกรรม Active Learning')];
+function buildActiveLearningSection(activities: ActiveLearning[]): Block[] {
+  const paras: Block[] = [h1('3. กิจกรรม Active Learning')];
   if (!activities.length) { paras.push(body('ไม่มีกิจกรรม')); return paras; }
 
   const rows = activities.map((a, i) => {
@@ -293,8 +296,8 @@ function buildActiveLearningSection(activities: ActiveLearning[]): Paragraph[] {
   return paras;
 }
 
-function buildAssignmentsSection(assignments: Assignment[]): Paragraph[] {
-  const paras: Paragraph[] = [h1('4. งานมอบหมาย')];
+function buildAssignmentsSection(assignments: Assignment[]): Block[] {
+  const paras: Block[] = [h1('4. งานมอบหมาย')];
   if (!assignments.length) { paras.push(body('ไม่มีงานมอบหมาย')); return paras; }
 
   const STATUS_LABEL: Record<string, string> = { open: 'เปิดรับ', closed: 'ปิดรับ', upcoming: 'กำลังจะมา' };
@@ -457,7 +460,7 @@ export async function exportCourseToWord(params: {
   const now = new Date();
   const exportDate = `${now.getDate()}/${now.getMonth() + 1}/${now.getFullYear() + 543}`;
 
-  const sections: Paragraph[][] = [
+  const sections: Block[][] = [
     buildCoverSection(course),
     buildInfoSection(course),
     buildMaterialsSection(cMaterials),
